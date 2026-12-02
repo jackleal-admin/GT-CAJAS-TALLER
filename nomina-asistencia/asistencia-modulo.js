@@ -90,7 +90,7 @@ const obraNom=c=>{if(!c)return'Sin obra';const o=catObras().find(x=>x.code===c);
 const maqNom=c=>{if(!c)return'Sin máquina';const m=catMaqs().find(x=>x.code===c);return m?c+' · '+titulo(m.name):c;};
 
 /* ═════════ Datos del módulo (localStorage de este navegador) ═════════ */
-const LS='gt-asistencia-nomina-v3',LS_DISP='gt-asistencia-nomina-disp';
+const LS='gt-asistencia-nomina-v3',LS_DISP='gt-asistencia-nomina-disp-v2';
 let D=null,DISP=null;
 function vacio(){return{config:{salarioMinimo:315.04,maxSemana:46,umbral:0.5,empresa:'Grupo Trego',ini:'08:00',fin:'16:00',finSab:'13:00',tolExtra:40},
   empleados:[],checadas:[],correcciones:[],solicitudes:[],abonos:[],confirmaciones:{},bitacora:[],sembrado:false};}
@@ -100,6 +100,8 @@ function cargar(){
   try{DISP=JSON.parse(localStorage.getItem(LS_DISP));}catch(e){}
   if(!DISP||!DISP.id)DISP={id:uid(),kiosco:null,ult:{}};
   DISP.ult=DISP.ult||{};
+  DISP.kiosco=null; // el modo checador dura mientras la pantalla siga abierta; al abrir la página siempre se pide el PIN
+  try{localStorage.removeItem('gt-asistencia-nomina-disp');}catch(e){}
 }
 function guardar(){try{localStorage.setItem(LS,JSON.stringify(D));return true;}catch(e){toast('No hay espacio en este navegador para más datos.',true);return false;}}
 function guardarDisp(){try{localStorage.setItem(LS_DISP,JSON.stringify(DISP));}catch(e){}}
@@ -311,6 +313,13 @@ const CSS=`
 .gt-uno{grid-template-columns:minmax(0,440px);justify-content:center}.gt-uno .gt-osc-top{max-width:440px}
 .gt-codigo{font-size:30px!important;letter-spacing:.5em;text-align:center;padding:14px!important;font-variant-numeric:tabular-nums}
 #gt .gt-codigo.claro{background:#fff;color:#1A1A1A;border-color:var(--l)}
+.gt-pts{display:flex;justify-content:center;gap:16px;margin:4px 0 16px}
+.gt-pts i{width:18px;height:18px;border-radius:50%;border:2px solid #8F8571;transition:background .1s}.gt-pts i.on{background:var(--g);border-color:var(--g)}
+.gt-tec{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+#gt .gt-tec button{font-size:26px;font-weight:700;padding:16px 0;border-radius:16px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+#gt .gt-osc .gt-tec button{background:rgba(255,255,255,.06);border-color:#3A3530;color:#F2EEE4}
+#gt .gt-osc .gt-tec button:active{background:rgba(194,171,116,.3)}
+#gt .claro .gt-pts i{border-color:#C9C1B0}
 .gt-panel{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:22px;padding:22px;display:flex;flex-direction:column;gap:14px}
 #gt .gt-osc input{background:rgba(0,0,0,.35);border-color:#3A3530;color:#F2EEE4}
 #gt .gt-osc label{color:#B6AE9E}
@@ -476,33 +485,40 @@ function tocar(){clearTimeout(_idle);if(!QUIEN||QUIEN.enKiosco)return;_idle=setT
 /* ═════════ Pantalla de carga: tapa todo mientras se decide qué mostrar (evita el parpadeo) ═════════ */
 function cargando(on,txt){const c=document.getElementById('gt-cargando');if(!c)return;if(txt){const t=c.querySelector('[data-txt]');if(t)t.textContent=txt;}c.style.display=on?'flex':'none';}
 
-/* ═════════ ACCESO ÚNICO: primero el código; el rostro es opcional ═════════ */
+/* ═════════ Teclado de PIN (4 dígitos). También acepta el teclado de la computadora ═════════ */
+let PAD=null;
+function teclado(el,alTerminar,conRostro){
+  let v='';
+  el.innerHTML=`<div class="gt-pts">${'<i></i>'.repeat(4)}</div><div class="gt-tec">${[1,2,3,4,5,6,7,8,9].map(n=>`<button type="button" data-k="${n}">${n}</button>`).join('')}
+    <button type="button" data-k="del" aria-label="Borrar">⌫</button><button type="button" data-k="0">0</button>${conRostro?`<button type="button" data-k="cara" aria-label="Entrar con mi rostro" title="Entrar con mi rostro">${ico('cara',24)}</button>`:'<span></span>'}</div>`;
+  const pts=[...el.querySelectorAll('.gt-pts i')],pinta=()=>pts.forEach((p,i)=>p.classList.toggle('on',i<v.length));
+  const pad={el,reset(){v='';pinta();},tecla(k){
+    if(k==='del')v=v.slice(0,-1);else if(k==='cara'){conRostro&&conRostro();return;}
+    else if(/^\d$/.test(k)&&v.length<4){v+=k;if(v.length===4){pinta();const c=v;setTimeout(()=>{v='';pinta();alTerminar(c);},140);return;}}
+    pinta();}};
+  el.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>pad.tecla(b.dataset.k));
+  PAD=pad;return pad;
+}
+document.addEventListener('keydown',e=>{if(!PAD||!PAD.el.isConnected||e.target&&/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
+  if(/^\d$/.test(e.key)){PAD.tecla(e.key);e.preventDefault();}else if(e.key==='Backspace'){PAD.tecla('del');e.preventDefault();}});
+
+/* ═════════ ACCESO ÚNICO: primero el PIN de 4 dígitos; según el PIN se muestran los módulos ═════════ */
 function pintarAcceso(){
   const a=$('#gt-acceso');a.hidden=false;
   a.innerHTML=`<div class="gt-franja"></div><div class="gt-osc-in gt-uno">
     <div class="gt-osc-top"><span class="gt-badge">TREGO</span><b>Grupo Trego · Asistencia y nómina</b><span style="flex:1"></span><span class="gt-chip">PROTOTIPO</span></div>
     <div class="gt-reloj"><b class="gt-num" id="gt-rel">--:--</b><small id="gt-fec"></small></div>
-    <div class="gt-panel"><h3 style="text-align:center">Escribe tu código</h3>
-      <form id="gt-f" style="display:flex;flex-direction:column;gap:12px">
-        <input id="gt-p" class="gt-codigo" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="Código" autofocus>
-        <button class="oro" type="submit" style="padding:15px">Entrar</button></form>
-      <button id="gt-rostro" type="button">${ico('cara',18)} Entrar con mi rostro</button>
-      <div id="gt-cam" hidden><div class="gt-anillo"><div><video id="gt-v" playsinline muted autoplay></video><canvas id="gt-c"></canvas></div></div><div class="gt-msg" id="gt-m">Mira a la cámara</div></div>
-      <div class="gt-demo"><b style="color:#F2EEE4">Códigos de ejemplo</b><br>Jack: <code>1234</code><br>Residentes: Julián <code>5678</code> · Omar <code>5679</code> · Emilio <code>5680</code> · David <code>5681</code><br>Trabajadores: <code>4101</code> a <code>4106</code></div>
+    <div class="gt-panel"><h3 style="text-align:center">Escribe tu PIN</h3>
+      <div id="gt-cam" hidden><div class="gt-anillo" style="width:200px;margin-top:0"><div><video id="gt-v" playsinline muted autoplay></video><canvas id="gt-c"></canvas></div></div><div class="gt-msg" id="gt-m">Mira a la cámara</div></div>
+      <div id="gt-pad"></div>
+      <div class="gt-demo"><b style="color:#F2EEE4">PIN de ejemplo</b><br>Jack: <code>1234</code><br>Residentes: Julián <code>5678</code> · Omar <code>5679</code> · Emilio <code>5680</code> · David <code>5681</code><br>Trabajadores: <code>4101</code> a <code>4106</code></div>
     </div></div>`;
   reloj();
-  $('#gt-f').onsubmit=async ev=>{ev.preventDefault();await entrarConCodigo($('#gt-p').value.trim());};
-  $('#gt-rostro').onclick=()=>{$('#gt-rostro').hidden=true;$('#gt-cam').hidden=false;
-    const m=(t,mal)=>{const el=$('#gt-m');if(el){el.textContent=t;el.classList.toggle('mal',!!mal);}};
-    accesoFacial($('#gt-v'),$('#gt-c'),m,()=>D.empleados.filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>entrarComo(e,'rostro',f));};
+  const pad=teclado($('#gt-pad'),async cod=>{const e=await buscarPorCodigo(cod);if(!e){toast('PIN incorrecto',true);pad.reset();return;}entrarComo(e,'código',null);},()=>{
+    $('#gt-cam').hidden=false;const m=(t,mal)=>{const el=$('#gt-m');if(el){el.textContent=t;el.classList.toggle('mal',!!mal);}};
+    accesoFacial($('#gt-v'),$('#gt-c'),m,()=>D.empleados.filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>entrarComo(e,'rostro',f));});
 }
-async function buscarPorCodigo(cod,filtro){if(!/^\d{4,6}$/.test(cod))return null;const h=await hashCodigo(cod);return D.empleados.find(x=>x.activo&&x.codigo===h&&(!filtro||filtro(x)))||null;}
-async function entrarConCodigo(cod){
-  await sembrar();
-  const e=await buscarPorCodigo(cod);
-  if(!e){toast('Código incorrecto',true);const p=$('#gt-p');if(p){p.value='';p.focus();}return;}
-  entrarComo(e,'código',null);
-}
+async function buscarPorCodigo(cod,filtro){await sembrar();if(!/^\d{4}$/.test(cod))return null;const h=await hashCodigo(cod);return D.empleados.find(x=>x.activo&&x.codigo===h&&(!filtro||filtro(x)))||null;}
 async function entrarComo(e,metodo,f){
   detenerAcceso();apagarCamara();cargando(true,'Entrando…');
   if(esStaff(e)){
@@ -643,16 +659,13 @@ function pintarKiosco(){
     <div class="gt-osc-top"><span class="gt-badge">TREGO</span><span class="gt-chip">● OBRA ${esc(obraNom(k.obra))}</span><span style="flex:1"></span><button id="gt-kmenu" style="font-size:13px;padding:8px 12px">Menú (residente)</button></div>
     <div><div class="gt-reloj"><b class="gt-num" id="gt-rel">--:--</b><small id="gt-fec"></small></div>
       <div class="gt-anillo"><div><video id="gt-v" playsinline muted autoplay></video><canvas id="gt-c"></canvas></div></div><div class="gt-msg" id="gt-m">Mira a la cámara para checar</div></div>
-    <div class="gt-panel"><h3>Checar con código</h3><form id="gt-f" style="display:flex;flex-direction:column;gap:12px">
-      <input id="gt-p" class="gt-codigo" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="Código">
-      <button class="oro" type="submit" style="padding:15px">Checar</button></form>
+    <div class="gt-panel"><h3 style="text-align:center">Checa con tu PIN</h3><div id="gt-pad"></div>
       <p class="gt-nota" style="color:#B6AE9E">Residente: ${esc(nombreUsuario(k.res))}. Para vacaciones y préstamos entra desde tu celular.</p></div></div>`;
   reloj();
   const alTrab=async(e,metodo,f)=>{detenerAcceso();apagarCamara();await cargarUsuarios();QUIEN={tipo:'trab',emp:e,metodo,foto:f,enKiosco:true};
     const d=dentro(e.id);if(d)registrar('salida',{obra:d.obra,res:d.res,maq:d.maq});else pedirContexto();};
-  $('#gt-f').onsubmit=async ev=>{ev.preventDefault();const e=await buscarPorCodigo($('#gt-p').value.trim(),x=>!esStaff(x));
-    if(!e){toast('Código incorrecto',true);$('#gt-p').value='';return;}
-    let f=null;try{const v=$('#gt-v');if(v&&v.readyState>=2)f=foto(v);}catch(x){}alTrab(e,'código',f);};
+  const pad=teclado($('#gt-pad'),async cod=>{const e=await buscarPorCodigo(cod,x=>!esStaff(x));if(!e){toast('PIN incorrecto',true);pad.reset();return;}
+    let f=null;try{const v=$('#gt-v');if(v&&v.readyState>=2)f=foto(v);}catch(x){}alTrab(e,'código',f);});
   const m=(t,mal)=>{const el=$('#gt-m');if(el){el.textContent=t;el.classList.toggle('mal',!!mal);}};
   accesoFacial($('#gt-v'),$('#gt-c'),m,()=>trabajadores().filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>alTrab(e,'rostro',f));
   $('#gt-kmenu').onclick=salirKiosco;
@@ -660,15 +673,14 @@ function pintarKiosco(){
 // Para volver al menú se pide el código o el rostro del residente (o de Jack); no se cierra la sesión
 function salirKiosco(){
   detenerAcceso();apagarCamara();
-  const c=abrirModal(`<h3>Volver al menú principal</h3><p class="gt-nota">Solo un residente o Jack. Escribe tu código o mira a la cámara.</p>
-    <form id="gt-f2"><input id="gt-p2" class="gt-codigo claro" type="password" inputmode="numeric" maxlength="6" aria-label="Código"></form>
+  const c=abrirModal(`<h3>Volver al menú principal</h3><p class="gt-nota">Solo un residente o Jack. Escribe tu PIN o mira a la cámara.</p>
+    <div id="gt-pad2" class="claro"></div>
     <div class="gt-anillo" style="width:150px;margin:0 auto"><div><video id="gt-v2" playsinline muted autoplay></video><canvas id="gt-c2"></canvas></div></div><p class="gt-nota" id="gt-m2" style="text-align:center">Mira a la cámara</p>
-    <div class="gt-fila"><button data-r="no">Cancelar</button><button class="pri" data-r="si" style="flex:1">Volver al menú</button></div>`);
+    <div class="gt-fila"><button data-r="no" style="flex:1">Cancelar</button></div>`);
   const ok=()=>{detenerAcceso();apagarCamara();cerrarModal();bitacora('Sale del modo checador ('+obraNom(DISP.kiosco.obra)+')');DISP.kiosco=null;guardarDisp();guardar();cargando(true);_ultimo='';vigilar(true);};
   accesoFacial($('#gt-v2'),$('#gt-c2'),t=>{const el=$('#gt-m2');if(el)el.textContent=t;},()=>D.empleados.filter(e=>esStaff(e)&&e.activo&&e.descriptores&&e.descriptores.length),()=>ok());
-  const enviar=async()=>{const e=await buscarPorCodigo($('#gt-p2').value.trim(),esStaff);if(!e){toast('Código incorrecto',true);return;}ok();};
-  $('#gt-f2').onsubmit=ev=>{ev.preventDefault();enviar();};
-  c.onclick=ev=>{const b=ev.target.closest('[data-r]');if(!b)return;if(b.dataset.r==='no'){detenerAcceso();apagarCamara();cerrarModal();pintarKiosco();}else enviar();};
+  const pad=teclado($('#gt-pad2'),async cod=>{const e=await buscarPorCodigo(cod,esStaff);if(!e){toast('PIN incorrecto',true);pad.reset();return;}ok();});
+  c.onclick=ev=>{const b=ev.target.closest('[data-r]');if(!b)return;detenerAcceso();apagarCamara();cerrarModal();pintarKiosco();};
 }
 
 /* ═════════ SISTEMA: Jack y residentes ═════════ */
@@ -889,7 +901,7 @@ VS.trab=(m,p)=>{
     <label>${esStaff(ed)?'Usuario':'Número de empleado'}<input id="gt-en" required value="${esc(ed.num||'')}" ${esStaff(ed)?'readonly':''}></label>
     <label>Salario diario<input id="gt-es" type="number" step="0.01" min="0" value="${ed.salarioDiario||''}"></label>
     <label>Fecha de ingreso<input id="gt-ei" type="date" value="${esc(ed.ingreso||'')}"></label>
-    <label>${ed.codigo?'Nuevo código (vacío = igual)':'Código (4 a 6 dígitos)'}<input id="gt-ec" inputmode="numeric" maxlength="6"></label>
+    <label>${ed.codigo?'Nuevo PIN (vacío = igual)':'PIN de 4 dígitos'}<input id="gt-ec" inputmode="numeric" maxlength="4"></label>
     <div class="gt-fila"><button type="button" id="gt-ecan">Cancelar</button><button class="pri" type="submit">Guardar</button></div></form></div>`:''}
   <div class="gt-tabla"><table><thead><tr><th>Persona</th><th>No.</th><th class="n">Salario</th><th>Ingreso</th><th>Acceso</th><th></th></tr></thead><tbody>
   ${lista.map(e=>`<tr><td><div class="gt-yo">${avatar(e,'gt-mini')}<span>${esc(titulo(e.nombre))}${esStaff(e)?` <span class="gt-tag oro">${e.rol==='admin'?'ADMIN':'RESIDENTE'}</span>`:''}</span></div></td><td>${esc(e.num||'—')}</td><td class="n">${e.salarioDiario?dinero(e.salarioDiario):'—'}</td><td>${esc(e.ingreso||'—')}</td>
@@ -903,9 +915,9 @@ VS.trab=(m,p)=>{
   const f=$('#gt-fe');if(f){$('#gt-ecan').onclick=()=>navegar('trab');f.onsubmit=async ev=>{ev.preventDefault();
     const num=$('#gt-en').value.trim().toLowerCase(),cod=$('#gt-ec').value.trim();
     if(D.empleados.some(x=>x.num===num&&x.id!==ed.id)){toast('Ese número ya lo tiene otra persona',true);return;}
-    if(cod&&!/^\d{4,6}$/.test(cod)){toast('El código debe tener de 4 a 6 dígitos',true);return;}
-    if(cod){const h=await hashCodigo(cod);if(D.empleados.some(x=>x.codigo===h&&x.id!==ed.id)){toast('Ese código ya lo tiene otra persona; elige otro',true);return;}}
-    if(!emp(ed.id)&&!cod){toast('Ponle un código',true);return;}
+    if(cod&&!/^\d{4}$/.test(cod)){toast('El PIN debe tener 4 dígitos',true);return;}
+    if(cod){const h=await hashCodigo(cod);if(D.empleados.some(x=>x.codigo===h&&x.id!==ed.id)){toast('Ese PIN ya lo tiene otra persona; elige otro',true);return;}}
+    if(!emp(ed.id)&&!cod){toast('Ponle un PIN',true);return;}
     let x=emp(ed.id);if(!x){x={id:ed.id,nombre:ed.nombre,activo:true,descriptores:[],foto:null,rol:'trabajador'};D.empleados.push(x);}
     x.num=num;x.salarioDiario=+$('#gt-es').value||0;x.ingreso=$('#gt-ei').value;if(cod)x.codigo=await hashCodigo(cod);
     bitacora('Datos de '+x.nombre);guardar();toast('Guardado');navegar('trab');};}

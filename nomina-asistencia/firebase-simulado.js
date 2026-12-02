@@ -108,14 +108,14 @@ function runTransaction(db,fn){const tx={get:getDoc,set(r,d,o){escribir(r,d,o);r
 /* ───── Sesión ───── */
 const auth={currentUser:null};
 const authEsc=new Set();
-try{const u=JSON.parse(localStorage.getItem(LS_AUTH));if(u&&u.email)auth.currentUser=u;}catch(e){}
+// La sesión no se recuerda al recargar: cada vez que se abre la página se pide el PIN
+try{localStorage.removeItem(LS_AUTH);localStorage.removeItem('gt-proto-auth-v1');}catch(e){}
 function avisarAuth(){authEsc.forEach(cb=>{try{cb(auth.currentUser);}catch(e){console.error(e);}});}
 function onAuthStateChanged(a,cb){authEsc.add(cb);setTimeout(()=>cb(auth.currentUser),0);return()=>authEsc.delete(cb);}
 function signInWithEmailAndPassword(a,email,pass){
   email=String(email||'').toLowerCase();
   if(String(pass)!=='proto'||!usuarioDe(email)){const e=new Error('Usuario o contraseña incorrectos');e.code='auth/invalid-credential';return Promise.reject(e);}
   auth.currentUser={uid:'proto-'+usuarioDe(email),email};
-  try{localStorage.setItem(LS_AUTH,JSON.stringify(auth.currentUser));}catch(e){}
   setTimeout(avisarAuth,0);return Promise.resolve({user:auth.currentUser});
 }
 function signOut(){auth.currentUser=null;try{localStorage.removeItem(LS_AUTH);}catch(e){}setTimeout(avisarAuth,0);return Promise.resolve();}
