@@ -29,15 +29,20 @@ const medianoche=t=>{const d=new Date(t);d.setHours(0,0,0,0);return d.getTime();
 const semanaDe=t=>Math.floor((medianoche(t)-Y0)/DIA/7+1e-9)+1;
 const inicioSemana=n=>{const d=new Date(Y0);d.setDate(d.getDate()+(n-1)*7);return d.getTime();};
 const diaDeSemana=t=>Math.round((medianoche(t)-inicioSemana(semanaDe(t)))/DIA);
+// Semana activa: la que terminó el miércoles se revisa hasta el viernes a las 6 pm; a esa hora se cierra y se abre la semana en curso
+const cierreSemana=n=>inicioSemana(n+1)+DIA+18*3600e3;
+const semanaActiva=()=>{const n=semanaDe(Date.now());return Date.now()<cierreSemana(n-1)?n-1:n;};
+const fSem=t=>new Date(t).toLocaleDateString('es-MX',{weekday:'short',day:'numeric',month:'short'}).replace('.','');
 const enHora=(t,hm)=>{const[h,m]=hm.split(':').map(Number),d=new Date(t);d.setHours(h,m,0,0);return d.getTime();};
 async function sha(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}
-const hashCodigo=(num,cod)=>sha('gt-asistencia:'+num+':'+cod);
+const hashCodigo=cod=>sha('gt-codigo:'+String(cod).trim()); // el código identifica a la persona: es único
 // Los nombres del catálogo van con apellidos primero (APELLIDO APELLIDO NOMBRE); los de dos palabras, nombre primero
 const primerNombre=n=>{const p=String(n||'').trim().split(/\s+/);return p.length>=3?p[2]:p[0]||'';};
 const titulo=s=>String(s||'').toLowerCase().replace(/(^|\s)\S/g,c=>c.toUpperCase());
 
 /* ═════════ Íconos (trazos simples) ═════════ */
 const IC={
+  inicio:'<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
   hoy:'<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   nomina:'<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17.5" cy="9" r="2.5"/><path d="M16 14.2c2.9.3 5 2.6 5 5.8"/>',
   repo:'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
@@ -56,6 +61,8 @@ const IC={
   dinero:'<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/><path d="M6.5 9.5v5M17.5 9.5v5"/>',
   lista:'<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
   ok:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  abierto:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/>',
+  cerrado:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
   alerta:'<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4.5M12 17.5h.01"/>',
 };
 const ico=(n,s=20)=>`<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]||''}</svg>`;
@@ -83,7 +90,7 @@ const obraNom=c=>{if(!c)return'Sin obra';const o=catObras().find(x=>x.code===c);
 const maqNom=c=>{if(!c)return'Sin máquina';const m=catMaqs().find(x=>x.code===c);return m?c+' · '+titulo(m.name):c;};
 
 /* ═════════ Datos del módulo (localStorage de este navegador) ═════════ */
-const LS='gt-asistencia-nomina-v2',LS_DISP='gt-asistencia-nomina-disp';
+const LS='gt-asistencia-nomina-v3',LS_DISP='gt-asistencia-nomina-disp';
 let D=null,DISP=null;
 function vacio(){return{config:{salarioMinimo:315.04,maxSemana:46,umbral:0.5,empresa:'Grupo Trego',ini:'08:00',fin:'16:00',finSab:'13:00',tolExtra:40},
   empleados:[],checadas:[],correcciones:[],solicitudes:[],abonos:[],confirmaciones:{},bitacora:[],sembrado:false};}
@@ -98,13 +105,19 @@ function guardar(){try{localStorage.setItem(LS,JSON.stringify(D));return true;}c
 function guardarDisp(){try{localStorage.setItem(LS_DISP,JSON.stringify(DISP));}catch(e){}}
 const emp=id=>D.empleados.find(e=>e.id===id);
 function bitacora(txt){D.bitacora.push({ts:Date.now(),quien:quienSoy(),txt});}
-// Ejemplo: los primeros trabajadores del catálogo con código 4321, y las cuentas de Jack y del residente
+// Ejemplo: Jack y los residentes de Nómina con su código, y los primeros 6 trabajadores del catálogo
+const CODIGOS_STAFF={jack:'1234',julian:'5678',omar:'5679',emilio:'5680',david:'5681'};
+async function asegurarUsuarios(){
+  await cargarUsuarios();
+  if(USUARIOS.length<4&&NOM()&&NOM().bootstrap){try{await NOM().bootstrap();}catch(e){}await cargarUsuarios();}
+}
 async function sembrar(){
-  if(D.sembrado)return;const cat=catEmps();if(!cat.length)return;
-  for(let i=0;i<Math.min(6,cat.length);i++){const c=cat[i];if(emp(c.id))continue;const num=String(101+i);
-    D.empleados.push({id:c.id,nombre:c.name,num,codigo:await hashCodigo(num,'4321'),salarioDiario:[520,480,450,600,430,500][i],ingreso:['2023-03-15','2021-07-01','2025-02-10','2019-11-04','2024-06-17','2022-01-24'][i],activo:true,descriptores:[],foto:null,consent:null,rol:'trabajador'});}
-  if(!emp('u:jack'))D.empleados.push({id:'u:jack',nombre:'JACK ALEJANDRO',num:'jack',codigo:await hashCodigo('jack','1234'),salarioDiario:0,ingreso:'',activo:true,descriptores:[],foto:null,rol:'admin'});
-  if(!emp('u:residente'))D.empleados.push({id:'u:residente',nombre:'RESIDENTE EJEMPLO',num:'residente',codigo:await hashCodigo('residente','5678'),salarioDiario:750,ingreso:'2021-06-14',activo:true,descriptores:[],foto:null,rol:'residente'});
+  if(D.sembrado)return;const cat=catEmps();if(!cat.length||!F()||!DBF())return;
+  await asegurarUsuarios();
+  for(let i=0;i<Math.min(6,cat.length);i++){const c=cat[i];if(emp(c.id))continue;
+    D.empleados.push({id:c.id,nombre:c.name,num:String(101+i),codigo:await hashCodigo(String(4101+i)),salarioDiario:[520,480,450,600,430,500][i],ingreso:['2023-03-15','2021-07-01','2025-02-10','2019-11-04','2024-06-17','2022-01-24'][i],activo:true,descriptores:[],foto:null,consent:null,rol:'trabajador'});}
+  for(const[u,cod]of Object.entries(CODIGOS_STAFF)){if(emp('u:'+u))continue;
+    D.empleados.push({id:'u:'+u,nombre:u==='jack'?'JACK ALEJANDRO':nombreUsuario(u).toUpperCase(),num:u,codigo:await hashCodigo(cod),salarioDiario:u==='jack'?0:750,ingreso:u==='jack'?'':'2021-06-14',activo:true,descriptores:[],foto:null,rol:u==='jack'?'admin':'residente'});}
   D.sembrado=true;guardar();
 }
 const esStaff=e=>e&&(e.rol==='admin'||e.rol==='residente');
@@ -295,6 +308,9 @@ const CSS=`
 .gt-anillo>div{width:100%;height:100%;border-radius:50%;overflow:hidden;position:relative;background:#1d1a14}
 .gt-anillo video,.gt-anillo canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
 .gt-msg{text-align:center;margin-top:18px;font-size:19px;font-weight:700;min-height:28px}.gt-msg.mal{color:#FFB4AE}
+.gt-uno{grid-template-columns:minmax(0,440px);justify-content:center}.gt-uno .gt-osc-top{max-width:440px}
+.gt-codigo{font-size:30px!important;letter-spacing:.5em;text-align:center;padding:14px!important;font-variant-numeric:tabular-nums}
+#gt .gt-codigo.claro{background:#fff;color:#1A1A1A;border-color:var(--l)}
 .gt-panel{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);border-radius:22px;padding:22px;display:flex;flex-direction:column;gap:14px}
 #gt .gt-osc input{background:rgba(0,0,0,.35);border-color:#3A3530;color:#F2EEE4}
 #gt .gt-osc label{color:#B6AE9E}
@@ -381,6 +397,19 @@ body.gt-shell #rp-fab,body.gt-shell .rp-hb{display:none!important}
 .gt-ley{font-size:12.5px;line-height:1.55;background:var(--sup2);border-radius:12px;padding:12px 14px;color:#4A443A}
 .gt-firma{border:2px dashed var(--l);border-radius:14px;background:#fff;touch-action:none;width:100%;height:170px;display:block}
 .gt-firmaimg{background:#fff;border-radius:8px;max-width:240px;width:100%;border:1px solid var(--l)}
+.gt-sems{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
+#gt .gt-sem{display:flex;flex-direction:column;align-items:stretch;gap:5px;text-align:left;padding:18px 16px 16px;border-radius:16px;border:1px solid var(--l);background:#fff;position:relative;overflow:hidden;min-height:118px;box-shadow:0 2px 10px rgba(60,45,10,.05)}
+#gt .gt-sem::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;background:repeating-linear-gradient(-45deg,#111 0 7px,var(--g) 7px 14px)}
+#gt .gt-sem b{font-size:18px}#gt .gt-sem:hover:not(:disabled){border-color:var(--g);transform:translateY(-2px)}
+#gt .gt-sem.act{border:2px solid var(--gd);box-shadow:0 6px 18px rgba(168,146,79,.25)}
+#gt .gt-sem:disabled{opacity:1;cursor:default}
+.gt-sem-f{font-size:13px;font-weight:600;color:#5F584C}.gt-sem-e{font-size:12px;font-weight:700}.gt-sem-e.ok{color:var(--ok)}.gt-sem-e.gris{color:#9A9282}
+.gt-lock{color:var(--gd)}.gt-lock.cerr{color:#A39A88}
+.gt-tag.llena{background:var(--gd);color:#fff}
+.gt-tabs{display:flex;gap:8px;flex-wrap:wrap}
+#gt .gt-tabs button{display:inline-flex;align-items:center;gap:8px;border-radius:99px;padding:10px 18px;font-weight:700}
+#gt .gt-tabs button.act{background:var(--n);border-color:var(--n);color:#fff}
+.gt-tabs .n{background:var(--mal);color:#fff;font-size:11px;font-weight:800;padding:1px 7px;border-radius:99px}
 .gt-candado{display:inline-flex;gap:6px;align-items:center;font-size:12px;font-weight:700;color:#7A6630;background:var(--gl);padding:6px 11px;border-radius:99px}
 .gt-bot{display:none}
 /* Modales y avisos */
@@ -405,6 +434,7 @@ body.gt-shell #rp-fab,body.gt-shell .rp-hb{display:none!important}
 
 /* ═════════ Montaje ═════════ */
 let root;const $=s=>root.querySelector(s);
+function ocultar(sel){const el=$(sel);if(el){el.hidden=true;el.innerHTML='';}}
 function montar(){
   if(root)return;
   const st=document.createElement('style');st.textContent=CSS;document.head.appendChild(st);
@@ -436,55 +466,57 @@ const avatar=(e,cls='gt-av')=>e&&e.foto?`<img class="${cls}" src="${e.foto}" alt
 
 /* ═════════ Estado de la sesión ═════════
    QUIEN: trabajador con sesión en este dispositivo. La sesión de Jack/residente es la de Nómina. */
-let QUIEN=null,VISTA='hoy',PARAM=null,_idle=null;
+let QUIEN=null,VISTA='inicio',PARAM=null,_idle=null;
 const STAFF=()=>sesionNomina()?yoNomina():null;
 const esJack=()=>STAFF()==='jack';
 const staffEmp=()=>emp('u:'+STAFF());
 function quienSoy(){if(QUIEN)return QUIEN.emp.nombre;const s=STAFF();return s?nombreUsuario(s):'sistema';}
 function tocar(){clearTimeout(_idle);if(!QUIEN||QUIEN.enKiosco)return;_idle=setTimeout(()=>{toast('Sesión cerrada por inactividad');salirTrab();},3*60e3);}
 
-/* ═════════ ACCESO ÚNICO: rostro primero, código de respaldo ═════════ */
+/* ═════════ Pantalla de carga: tapa todo mientras se decide qué mostrar (evita el parpadeo) ═════════ */
+function cargando(on,txt){const c=document.getElementById('gt-cargando');if(!c)return;if(txt){const t=c.querySelector('[data-txt]');if(t)t.textContent=txt;}c.style.display=on?'flex':'none';}
+
+/* ═════════ ACCESO ÚNICO: primero el código; el rostro es opcional ═════════ */
 function pintarAcceso(){
   const a=$('#gt-acceso');a.hidden=false;
-  a.innerHTML=`<div class="gt-franja"></div><div class="gt-osc-in">
+  a.innerHTML=`<div class="gt-franja"></div><div class="gt-osc-in gt-uno">
     <div class="gt-osc-top"><span class="gt-badge">TREGO</span><b>Grupo Trego · Asistencia y nómina</b><span style="flex:1"></span><span class="gt-chip">PROTOTIPO</span></div>
-    <div><div class="gt-reloj"><b class="gt-num" id="gt-rel">--:--</b><small id="gt-fec"></small></div>
-      <div class="gt-anillo"><div><video id="gt-v" playsinline muted autoplay></video><canvas id="gt-c"></canvas></div></div>
-      <div class="gt-msg" id="gt-m">Mira a la cámara</div></div>
-    <div class="gt-panel"><h3>Entrar con código</h3>
-      <form id="gt-f" class="gt-form" style="grid-template-columns:1fr">
-        <label>Usuario o número de empleado<input id="gt-u" autocomplete="off" autocapitalize="none"></label>
-        <label>Código<input id="gt-p" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+    <div class="gt-reloj"><b class="gt-num" id="gt-rel">--:--</b><small id="gt-fec"></small></div>
+    <div class="gt-panel"><h3 style="text-align:center">Escribe tu código</h3>
+      <form id="gt-f" style="display:flex;flex-direction:column;gap:12px">
+        <input id="gt-p" class="gt-codigo" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="Código" autofocus>
         <button class="oro" type="submit" style="padding:15px">Entrar</button></form>
-      <div class="gt-demo"><b style="color:#F2EEE4">Accesos de ejemplo</b><br>Jack: <code>jack</code> · <code>1234</code><br>Residente: <code>residente</code> · <code>5678</code><br>Trabajadores: <code>101</code> a <code>106</code> · <code>4321</code></div>
+      <button id="gt-rostro" type="button">${ico('cara',18)} Entrar con mi rostro</button>
+      <div id="gt-cam" hidden><div class="gt-anillo"><div><video id="gt-v" playsinline muted autoplay></video><canvas id="gt-c"></canvas></div></div><div class="gt-msg" id="gt-m">Mira a la cámara</div></div>
+      <div class="gt-demo"><b style="color:#F2EEE4">Códigos de ejemplo</b><br>Jack: <code>1234</code><br>Residentes: Julián <code>5678</code> · Omar <code>5679</code> · Emilio <code>5680</code> · David <code>5681</code><br>Trabajadores: <code>4101</code> a <code>4106</code></div>
     </div></div>`;
   reloj();
-  $('#gt-f').onsubmit=async ev=>{ev.preventDefault();await entrarConCodigo($('#gt-u').value.trim().toLowerCase(),$('#gt-p').value.trim());};
-  const m=(t,mal)=>{const el=$('#gt-m');if(el){el.textContent=t;el.classList.toggle('mal',!!mal);}};
-  accesoFacial($('#gt-v'),$('#gt-c'),m,()=>D.empleados.filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>entrarComo(e,'rostro',f));
+  $('#gt-f').onsubmit=async ev=>{ev.preventDefault();await entrarConCodigo($('#gt-p').value.trim());};
+  $('#gt-rostro').onclick=()=>{$('#gt-rostro').hidden=true;$('#gt-cam').hidden=false;
+    const m=(t,mal)=>{const el=$('#gt-m');if(el){el.textContent=t;el.classList.toggle('mal',!!mal);}};
+    accesoFacial($('#gt-v'),$('#gt-c'),m,()=>D.empleados.filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>entrarComo(e,'rostro',f));};
 }
-async function entrarConCodigo(u,cod){
+async function buscarPorCodigo(cod,filtro){if(!/^\d{4,6}$/.test(cod))return null;const h=await hashCodigo(cod);return D.empleados.find(x=>x.activo&&x.codigo===h&&(!filtro||filtro(x)))||null;}
+async function entrarConCodigo(cod){
   await sembrar();
-  const e=D.empleados.find(x=>x.activo&&String(x.num).toLowerCase()===u);
-  if(!e||!e.codigo||e.codigo!==await hashCodigo(e.num,cod)){toast('Usuario o código incorrecto',true);const p=$('#gt-p');if(p)p.value='';return;}
-  let f=null;const v=$('#gt-v');try{if(v&&v.readyState>=2)f=foto(v);}catch(x){}
-  entrarComo(e,'código',f);
+  const e=await buscarPorCodigo(cod);
+  if(!e){toast('Código incorrecto',true);const p=$('#gt-p');if(p){p.value='';p.focus();}return;}
+  entrarComo(e,'código',null);
 }
 async function entrarComo(e,metodo,f){
-  detenerAcceso();apagarCamara();
+  detenerAcceso();apagarCamara();cargando(true,'Entrando…');
   if(esStaff(e)){
-    const user=e.rol==='admin'?'jack':e.num,codigo=window.__GT_PROTO?window.__GT_PROTO.codigo(emailDe(user)):'';
-    try{await F().signInWithEmailAndPassword(NOM().auth,emailDe(user),codigo);}catch(x){toast('No se pudo entrar: '+(x.message||x),true);return;}
-    $('#gt-acceso').hidden=true;VISTA='hoy';return; // el vigilante abre el sistema cuando Nómina termina de cargar
+    try{await F().signInWithEmailAndPassword(NOM().auth,emailDe(e.rol==='admin'?'jack':e.num),'proto');}catch(x){cargando(false);toast('No se pudo entrar: '+(x.message||x),true);return;}
+    ocultar('#gt-acceso');VISTA='inicio';_ultimo='';return; // el vigilante abre el sistema cuando Nómina termina de cargar
   }
-  QUIEN={tipo:'trab',emp:e,metodo,foto:f};$('#gt-acceso').hidden=true;await cargarUsuarios();vistaTrab('inicio');tocar();
+  QUIEN={tipo:'trab',emp:e,metodo,foto:f};ocultar('#gt-acceso');await cargarUsuarios();_ultimo='trab';vistaTrab('inicio');tocar();cargando(false);
 }
 let _relT=null;
 function reloj(){clearInterval(_relT);const pinta=()=>{root.querySelectorAll('#gt-rel').forEach(x=>x.textContent=hhmm(Date.now()));root.querySelectorAll('#gt-fec').forEach(x=>x.textContent=fHoy(Date.now()));};pinta();_relT=setInterval(pinta,1000);}
 
 /* ═════════ App del TRABAJADOR (celular) ═════════ */
 let TV='inicio',TP=null;
-function salirTrab(){const k=QUIEN&&QUIEN.enKiosco;QUIEN=null;clearTimeout(_idle);cerrarModal();$('#gt-trab').hidden=true;$('#gt-conf').hidden=true;_ultimo='';if(k&&DISP.kiosco)pintarKiosco();}
+function salirTrab(){const k=QUIEN&&QUIEN.enKiosco;QUIEN=null;clearTimeout(_idle);cerrarModal();$('#gt-conf').hidden=true;if(!k)cargando(true);_ultimo='';vigilar(true);}
 function vistaTrab(v,p){TV=v;TP=p;const t=$('#gt-trab');t.hidden=false;t.scrollTop=0;const e=QUIEN.emp;
   t.innerHTML=`<div class="gt-tbar"><span class="gt-badge">TREGO</span><b>${esc(titulo(e.nombre))}<small>No. ${esc(e.num)} · ${QUIEN.metodo==='rostro'?'entraste con tu rostro':'entraste con tu código'}</small></b>
     ${v!=='inicio'?`<button data-t="inicio">Inicio</button>`:''}<button data-t="salir">${ico('salir',16)}Salir</button></div><main class="gt-tmain" id="gt-tm"></main>`;
@@ -611,33 +643,30 @@ function pintarKiosco(){
     <div class="gt-osc-top"><span class="gt-badge">TREGO</span><span class="gt-chip">● OBRA ${esc(obraNom(k.obra))}</span><span style="flex:1"></span><button id="gt-kmenu" style="font-size:13px;padding:8px 12px">Menú (residente)</button></div>
     <div><div class="gt-reloj"><b class="gt-num" id="gt-rel">--:--</b><small id="gt-fec"></small></div>
       <div class="gt-anillo"><div><video id="gt-v" playsinline muted autoplay></video><canvas id="gt-c"></canvas></div></div><div class="gt-msg" id="gt-m">Mira a la cámara para checar</div></div>
-    <div class="gt-panel"><h3>Checar con código</h3><form id="gt-f" class="gt-form" style="grid-template-columns:1fr">
-      <label>Número de empleado<input id="gt-u" inputmode="numeric" autocomplete="off"></label><label>Código<input id="gt-p" type="password" inputmode="numeric" maxlength="6" autocomplete="off"></label>
+    <div class="gt-panel"><h3>Checar con código</h3><form id="gt-f" style="display:flex;flex-direction:column;gap:12px">
+      <input id="gt-p" class="gt-codigo" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="Código">
       <button class="oro" type="submit" style="padding:15px">Checar</button></form>
       <p class="gt-nota" style="color:#B6AE9E">Residente: ${esc(nombreUsuario(k.res))}. Para vacaciones y préstamos entra desde tu celular.</p></div></div>`;
   reloj();
-  const alTrab=async(e,metodo,f)=>{if(esStaff(e)){toast('Usa "Menú (residente)" para salir del checador',true);pintarKiosco();return;}
-    detenerAcceso();apagarCamara();await cargarUsuarios();QUIEN={tipo:'trab',emp:e,metodo,foto:f,enKiosco:true};
+  const alTrab=async(e,metodo,f)=>{detenerAcceso();apagarCamara();await cargarUsuarios();QUIEN={tipo:'trab',emp:e,metodo,foto:f,enKiosco:true};
     const d=dentro(e.id);if(d)registrar('salida',{obra:d.obra,res:d.res,maq:d.maq});else pedirContexto();};
-  $('#gt-f').onsubmit=async ev=>{ev.preventDefault();const u=$('#gt-u').value.trim(),c=$('#gt-p').value.trim(),e=trabajadores().find(x=>x.activo&&x.num===u);
-    if(!e||!e.codigo||e.codigo!==await hashCodigo(e.num,c)){toast('Número o código incorrecto',true);$('#gt-p').value='';return;}
+  $('#gt-f').onsubmit=async ev=>{ev.preventDefault();const e=await buscarPorCodigo($('#gt-p').value.trim(),x=>!esStaff(x));
+    if(!e){toast('Código incorrecto',true);$('#gt-p').value='';return;}
     let f=null;try{const v=$('#gt-v');if(v&&v.readyState>=2)f=foto(v);}catch(x){}alTrab(e,'código',f);};
   const m=(t,mal)=>{const el=$('#gt-m');if(el){el.textContent=t;el.classList.toggle('mal',!!mal);}};
-  accesoFacial($('#gt-v'),$('#gt-c'),m,()=>D.empleados.filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>alTrab(e,'rostro',f));
+  accesoFacial($('#gt-v'),$('#gt-c'),m,()=>trabajadores().filter(e=>e.activo&&e.descriptores&&e.descriptores.length),(e,f)=>alTrab(e,'rostro',f));
   $('#gt-kmenu').onclick=salirKiosco;
 }
 // Para volver al menú se pide el código o el rostro del residente (o de Jack); no se cierra la sesión
 function salirKiosco(){
   detenerAcceso();apagarCamara();
-  const c=abrirModal(`<h3>Volver al menú principal</h3><p class="gt-nota">Solo un residente o Jack. Mira a la cámara o escribe tu código.</p>
-    <div class="gt-anillo" style="width:170px;margin:0 auto"><div><video id="gt-v2" playsinline muted autoplay></video><canvas id="gt-c2"></canvas></div></div><p class="gt-nota" id="gt-m2" style="text-align:center">Mira a la cámara</p>
-    <form id="gt-f2" class="gt-form"><label>Usuario<input id="gt-u2" autocomplete="off" autocapitalize="none"></label><label>Código<input id="gt-p2" type="password" inputmode="numeric" maxlength="6"></label></form>
+  const c=abrirModal(`<h3>Volver al menú principal</h3><p class="gt-nota">Solo un residente o Jack. Escribe tu código o mira a la cámara.</p>
+    <form id="gt-f2"><input id="gt-p2" class="gt-codigo claro" type="password" inputmode="numeric" maxlength="6" aria-label="Código"></form>
+    <div class="gt-anillo" style="width:150px;margin:0 auto"><div><video id="gt-v2" playsinline muted autoplay></video><canvas id="gt-c2"></canvas></div></div><p class="gt-nota" id="gt-m2" style="text-align:center">Mira a la cámara</p>
     <div class="gt-fila"><button data-r="no">Cancelar</button><button class="pri" data-r="si" style="flex:1">Volver al menú</button></div>`);
-  const ok=()=>{detenerAcceso();apagarCamara();cerrarModal();bitacora('Sale del modo checador ('+obraNom(DISP.kiosco.obra)+')');DISP.kiosco=null;guardarDisp();guardar();$('#gt-kiosco').hidden=true;_ultimo='';vigilar(true);};
-  const staff=()=>D.empleados.filter(e=>esStaff(e)&&e.activo&&e.descriptores&&e.descriptores.length);
-  accesoFacial($('#gt-v2'),$('#gt-c2'),t=>{const el=$('#gt-m2');if(el)el.textContent=t;},staff,()=>ok());
-  const enviar=async()=>{const u=$('#gt-u2').value.trim().toLowerCase(),p=$('#gt-p2').value.trim(),e=D.empleados.find(x=>esStaff(x)&&x.num===u);
-    if(!e||e.codigo!==await hashCodigo(e.num,p)){toast('Usuario o código incorrecto',true);return;}ok();};
+  const ok=()=>{detenerAcceso();apagarCamara();cerrarModal();bitacora('Sale del modo checador ('+obraNom(DISP.kiosco.obra)+')');DISP.kiosco=null;guardarDisp();guardar();cargando(true);_ultimo='';vigilar(true);};
+  accesoFacial($('#gt-v2'),$('#gt-c2'),t=>{const el=$('#gt-m2');if(el)el.textContent=t;},()=>D.empleados.filter(e=>esStaff(e)&&e.activo&&e.descriptores&&e.descriptores.length),()=>ok());
+  const enviar=async()=>{const e=await buscarPorCodigo($('#gt-p2').value.trim(),esStaff);if(!e){toast('Código incorrecto',true);return;}ok();};
   $('#gt-f2').onsubmit=ev=>{ev.preventDefault();enviar();};
   c.onclick=ev=>{const b=ev.target.closest('[data-r]');if(!b)return;if(b.dataset.r==='no'){detenerAcceso();apagarCamara();cerrarModal();pintarKiosco();}else enviar();};
 }
@@ -645,7 +674,7 @@ function salirKiosco(){
 /* ═════════ SISTEMA: Jack y residentes ═════════ */
 function navItems(){
   const j=esJack(),pend=D.solicitudes.filter(s=>s.estado==='pendiente').length,porConf=filasPorConfirmar().length;
-  const it=[{sep:'Operación'},{v:'hoy',t:'Hoy',i:'hoy'},{v:'nomina',t:'Nómina semanal',i:'nomina'},{v:'repo',t:'Reposiciones',i:'repo'},
+  const it=[{v:'inicio',t:'Inicio',i:'inicio'},{sep:'Operación'},{v:'hoy',t:'Panel del día',i:'hoy'},{v:'nomina',t:'Nómina semanal',i:'nomina'},{v:'repo',t:'Reposiciones',i:'repo'},
     {sep:'Asistencia'},{v:'confirmar',t:'Confirmar horas',i:'confirmar',n:porConf},{v:'kiosco',t:'Modo checador',i:'kiosco'}];
   if(j)it.push({v:'registro',t:'Registro exacto',i:'registro'},{v:'autoriza',t:'Autorizaciones',i:'autoriza',n:pend},{sep:'Administración'},{v:'trab',t:'Trabajadores',i:'trab'},{v:'reportes',t:'Reportes y Excel',i:'reporte'},{v:'ajustes',t:'Ajustes',i:'ajustes'});
   else it.push({v:'solic',t:'Mis vacaciones y préstamos',i:'solic'});
@@ -659,13 +688,13 @@ function pintarSistema(){
     <div class="gt-navs">${items.map(x=>x.sep?`<div class="sep">${x.sep}</div>`:`<button class="gt-nav ${VISTA===x.v?'act':''}" data-nav="${x.v}">${ico(x.i,19)}<span>${x.t}</span>${x.n?`<span class="n">${x.n}</span>`:''}</button>`).join('')}</div>
     <div class="gt-pie"><div class="gt-quien">${avatar(yo)}<div><b>${esc(titulo(yo.nombre))}</b><small>${esJack()?'Administrador · acceso total':'Residente'}</small></div></div>
       <button class="gt-nav ${VISTA==='rostro'?'act':''}" data-nav="rostro">${ico('cara',19)}<span>Mi rostro</span></button><button class="gt-nav" data-nav="salir">${ico('salir',19)}<span>Salir</span></button></div>`;
-  b.innerHTML=['hoy','nomina','repo','confirmar'].map(v=>{const x=items.find(i=>i.v===v);return`<button class="${VISTA===v?'act':''}" data-nav="${v}">${ico(x.i,22)}<span>${x.t.split(' ')[0]}</span></button>`;}).join('')+`<button data-nav="mas">${ico('mas',22)}<span>Más</span></button>`;
+  b.innerHTML=['inicio','nomina','repo','confirmar'].map(v=>{const x=items.find(i=>i.v===v);return`<button class="${VISTA===v?'act':''}" data-nav="${v}">${ico(x.i,22)}<span>${x.t.split(' ')[0]}</span></button>`;}).join('')+`<button data-nav="mas">${ico('mas',22)}<span>Más</span></button>`;
   root.querySelectorAll('#gt-side [data-nav],#gt-bot [data-nav]').forEach(x=>x.onclick=()=>navegar(x.dataset.nav));
 }
 async function navegar(v,p){
   $('#gt-side').classList.remove('abierta');
   if(v==='mas'){$('#gt-side').classList.add('abierta');return;}
-  if(v==='salir'){if(!await confirmar('Salir','Se cierra tu sesión en este dispositivo.','Salir'))return;ocultarSistema();try{await NOM().doLogout();}catch(e){}return;}
+  if(v==='salir'){if(!await confirmar('Salir','Se cierra tu sesión en este dispositivo.','Salir'))return;cargando(true,'Saliendo…');ocultarSistema();try{await NOM().doLogout();}catch(e){}_ultimo='';return;}
   VISTA=v;PARAM=p;pintarSistema();
   if(v==='nomina'){$('#gt-vista').hidden=true;try{window.__repoCerrar&&window.__repoCerrar();}catch(e){}return;}
   if(v==='repo'){$('#gt-vista').hidden=true;try{window.__repoAbrir&&window.__repoAbrir(esJack()?'repo':'semanas');}catch(e){}return;}
@@ -677,9 +706,23 @@ function ocultarSistema(){document.body.classList.remove('gt-shell');['#gt-side'
 const VS={};
 const cab=(t,s,der='')=>`<div class="gt-cab"><div><h2>${t}</h2>${s?`<span>${s}</span>`:''}</div>${der}</div>`;
 const filtroMio=()=>esJack()?null:(c=>c.res===STAFF());
-function filasPorConfirmar(){const n=semanaDe(Date.now());return[n-1,n].flatMap(w=>resumenSemana(w,filtroMio()).filas.filter(f=>!D.confirmaciones[w+'_'+f.emp.id]).map(f=>({w,f})));}
+function filasPorConfirmar(){const w=semanaActiva();return resumenSemana(w,filtroMio()).filas.filter(f=>!D.confirmaciones[w+'_'+f.emp.id]).map(f=>({w,f}));}
+const puedeEditar=n=>esJack()||n===semanaActiva();
 
-// ── Hoy ──
+// ── Inicio: los módulos para elegir ──
+VS.inicio=m=>{
+  const j=esJack(),pend=D.solicitudes.filter(s=>s.estado==='pendiente').length,porConf=filasPorConfirmar().length;
+  const mods=navItems().filter(x=>!x.sep&&x.v!=='inicio');
+  const desc={hoy:'Quién está trabajando y qué falta hoy',nomina:'Captura y cierre de la semana',repo:j?'Revisar y pagar gastos':'Subir facturas y gastos',confirmar:'Revisar y confirmar horas de la semana',kiosco:'Dejar este dispositivo como checador de obra',
+    registro:'Entradas y salidas exactas, sin cambios',autoriza:'Vacaciones y préstamos por autorizar',trab:'Altas, códigos, salarios y rostro',reportes:'Horas de la semana y Excel',ajustes:'Horario, horas extra y salario mínimo',solic:'Pedir vacaciones o préstamo'};
+  const hr=new Date(Date.now()).getHours(),saludo=hr<12?'Buenos días':hr<19?'Buenas tardes':'Buenas noches';
+  m.innerHTML=cab(saludo+', '+esc(j?'Jack':titulo(nombreUsuario(STAFF()))),'¿Qué vas a hacer hoy?')+`
+  ${pend&&j?`<div class="gt-alerta av">${ico('alerta')}<span>Tienes <b>${pend} ${pend===1?'solicitud':'solicitudes'}</b> por autorizar.</span></div>`:''}
+  <div class="gt-grid gt-mods">${mods.map(x=>`<button class="gt-acc" data-ir="${x.v}"><span class="ib">${ico(x.i,22)}</span><b>${x.t}</b><small>${desc[x.v]||''}</small>${x.n?`<span class="gt-tag mal" style="margin-top:auto">${x.n} PENDIENTE${x.n===1?'':'S'}</span>`:''}</button>`).join('')}</div>`;
+  m.querySelectorAll('[data-ir]').forEach(b=>b.onclick=()=>navegar(b.dataset.ir));
+};
+
+// ── Panel del día ──
 VS.hoy=m=>{
   llenarFestivos();
   const ahora=Date.now(),hoy0=medianoche(ahora),mio=filtroMio(),lista=efectivas().filter(c=>!mio||mio(c));
@@ -709,11 +752,28 @@ VS.hoy=m=>{
   </div>`;
 };
 
-// ── Confirmar horas (residente y Jack) ──
+// ── Confirmar horas (residente y Jack): primero las semanas en cuadros, luego la tabla ──
+function cuadrosSemanas(m,vista,titulo,sub){
+  const act=semanaActiva(),cur=semanaDe(Date.now()),desde=Math.max(1,act-9),hasta=cur+3;
+  const tieneFest=n=>catFest().some(f=>{const t=deIso(f.d);return t>=inicioSemana(n)&&t<inicioSemana(n+1);});
+  let html='';
+  for(let n=desde;n<=hasta;n++){
+    const ini=inicioSemana(n),pend=n<=cur?resumenSemana(n,filtroMio()).filas.filter(f=>!D.confirmaciones[n+'_'+f.emp.id]).length:0;
+    const est=n===act?['Abierta hasta el vie '+new Date(cierreSemana(n)).getDate()+', 6 pm','ok']:n>cur?['Próxima','gris']:n===cur?['Se abre el vie '+new Date(cierreSemana(n-1)).getDate()+', 6 pm','gris']:[esJack()?'Cerrada · puedes editar':'Cerrada · solo ver','gris'];
+    const abierta=n===act||(esJack()&&n<=cur);
+    html+=`<button class="gt-sem ${n===act?'act':''}" data-sem="${n}" ${n>cur?'disabled':''}><span class="gt-entre"><b>Semana ${n}</b><span class="gt-lock ${abierta?'':'cerr'}">${ico(abierta?'abierto':'cerrado',20)}</span></span>
+      <span class="gt-sem-f">${esc(fSem(ini))} – ${esc(fSem(ini+6*DIA))}</span><span class="gt-sem-e ${est[1]}">${esc(est[0])}</span>
+      <span class="gt-fila" style="gap:6px">${n===act?`<span class="gt-tag oro llena">${esc(vista==='confirmar'?'SEMANA A CONFIRMAR':'SEMANA ACTIVA')}</span>`:''}${n===cur&&n!==act?'<span class="gt-tag oro">EN CURSO</span>':''}${tieneFest(n)?'<span class="gt-tag oro">TIENE FESTIVO</span>':''}${pend&&vista==='confirmar'?`<span class="gt-tag av">${pend} POR CONFIRMAR</span>`:''}</span></button>`;
+  }
+  m.innerHTML=cab(titulo,sub)+`<div class="gt-sems">${html}</div>`;
+  m.querySelectorAll('[data-sem]').forEach(b=>b.onclick=()=>navegar(vista,b.dataset.sem));
+}
 VS.confirmar=(m,p)=>{
-  const n=+p||semanaDe(Date.now()),{ini,filas}=resumenSemana(n,filtroMio());
-  m.innerHTML=cab('Confirmar horas · semana '+n,fCorta(ini)+' al '+fCorta(ini+6*DIA)+' (jueves a miércoles)',`<div class="gt-fila"><button data-s="${n-1}">← Semana ${n-1}</button>${n<semanaDe(Date.now())?`<button data-s="${n+1}">Semana ${n+1} →</button>`:''}</div>`)+`
-  <p class="gt-nota">Estas horas ya se cargaron solas en Nómina semanal. Revisa las marcas, toca un día para ver el detalle o corregir, y confirma a cada trabajador.</p>
+  if(!p)return cuadrosSemanas(m,'confirmar','¿Qué semana deseas confirmar?','Semanas de jueves a miércoles · la semana se cierra el viernes a las 6 pm y se abre la siguiente');
+  const n=+p,ed=puedeEditar(n),{ini,filas}=resumenSemana(n,filtroMio());
+  m.innerHTML=cab('Confirmar horas · semana '+n,fCorta(ini)+' al '+fCorta(ini+6*DIA)+' (jueves a miércoles)',`<button data-volver>← Semanas</button>`)+`
+  ${ed?`<p class="gt-nota">Estas horas ya se cargaron solas en Nómina semanal. Revisa las marcas, toca un día para ver el detalle o corregir, y confirma a cada trabajador.${n===semanaActiva()?' Tienes hasta el <b>viernes '+new Date(cierreSemana(n)).getDate()+' a las 6 pm</b>.':''}</p>`
+    :`<div class="gt-alerta av">${ico('cerrado')}<span>${n>semanaActiva()?'Esta semana se abre el viernes a las 6 pm.':'Esta semana ya está cerrada: solo puedes verla.'}</span></div>`}
   ${filas.length?`<div class="gt-tabla"><table><thead><tr><th>Trabajador</th>${DIAS_SEM.map((d,i)=>`<th class="c">${d} ${new Date(ini+i*DIA).getDate()}</th>`).join('')}<th class="n">Total</th><th>Revisar</th><th></th></tr></thead><tbody>
   ${filas.map(f=>{const k=n+'_'+f.emp.id,cf=D.confirmaciones[k];
     return`<tr class="${f.total>D.config.maxSemana?'exceso':''}"><td><div class="gt-yo">${avatar(f.emp,'gt-mini')}<span>${esc(titulo(f.emp.nombre))}</span></div></td>${f.dias.map((d,i)=>{const inc=d.flags.has('sin salida')||d.flags.has('sin entrada'),cur=d.flags.has('trabajando');
@@ -721,10 +781,10 @@ VS.confirmar=(m,p)=>{
       return`<td class="c">${d.js.length?`<button class="gt-celda" data-e="${esc(f.emp.id)}" data-d="${i}" style="color:${col}" title="${esc([...d.flags].join(', '))}">${inc?'?':cur?'…':d.h}</button>`:'<span style="color:#C9C1B0">—</span>'}</td>`;}).join('')}
       <td class="n"><b>${f.total} h</b>${f.total>D.config.maxSemana?`<br><small style="color:var(--mal)">${f.total-D.config.maxSemana} h extra</small>`:''}</td>
       <td style="white-space:normal;max-width:240px">${[...f.flags].map(x=>`<span class="gt-tag ${x.startsWith('pasa')?'mal':x.startsWith('sin')?'av':x==='hora extra'?'oro':''}">${esc(x.toUpperCase())}</span>`).join(' ')}</td>
-      <td>${cf?`<span class="gt-tag ok" title="${esc(nombreUsuario(cf.por))} · ${fCorta(cf.ts)} ${hhmm(cf.ts)}">CONFIRMADO</span>${esJack()?` <button class="link" data-des="${esc(k)}">quitar</button>`:''}`:`<button class="pri" data-conf="${esc(k)}">Confirmar</button>`}</td></tr>`;}).join('')}
+      <td>${cf?`<span class="gt-tag ok" title="${esc(nombreUsuario(cf.por))} · ${fCorta(cf.ts)} ${hhmm(cf.ts)}">CONFIRMADO</span>${esJack()?` <button class="link" data-des="${esc(k)}">quitar</button>`:''}`:ed?`<button class="pri" data-conf="${esc(k)}">Confirmar</button>`:'<span class="gt-tag av">SIN CONFIRMAR</span>'}</td></tr>`;}).join('')}
   </tbody></table></div>
-  <div class="gt-fila"><button class="oro" id="gt-confall">Confirmar a todos los que no tienen marcas</button></div>`:'<div class="gt-vacio">Sin checadas en esta semana.</div>'}`;
-  m.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>navegar('confirmar',b.dataset.s));
+  ${ed?'<div class="gt-fila"><button class="oro" id="gt-confall">Confirmar a todos los que no tienen marcas</button></div>':''}`:'<div class="gt-vacio">Sin checadas en esta semana.</div>'}`;
+  m.querySelector('[data-volver]').onclick=()=>navegar('confirmar');
   m.querySelectorAll('[data-conf]').forEach(b=>b.onclick=()=>{D.confirmaciones[b.dataset.conf]={por:STAFF(),ts:Date.now()};bitacora('Confirma horas '+b.dataset.conf);guardar();navegar('confirmar',n);});
   m.querySelectorAll('[data-des]').forEach(b=>b.onclick=()=>{delete D.confirmaciones[b.dataset.des];bitacora('Quita confirmación '+b.dataset.des);guardar();navegar('confirmar',n);});
   m.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>detalleDia(b.dataset.e,+b.dataset.d,n));
@@ -735,15 +795,16 @@ function detalleDia(empId,dia,n){
   const orig=D.checadas.filter(c=>c.empId===empId&&c.ts>=d0&&c.ts<d1),agr=efectivas().filter(c=>c.corr&&c.empId===empId&&c.ts>=d0&&c.ts<d1);
   const js=jornadas(empId,efectivas()).filter(j=>{const c=j.ent||j.sal;return c.ts>=d0&&c.ts<d1;});
   const k=js.map(calcular).reduce((a,x)=>({h:a.h+x.horas,ex:a.ex+x.extra,re:a.re+x.retardo}),{h:0,ex:0,re:0});
+  const ed=puedeEditar(n);
   const c=abrirModal(`<h3>${esc(titulo(e.nombre))}</h3><p class="gt-nota">${fLarga(d0)} · para nómina: <b>${k.h} h</b>${k.ex?' · '+k.ex+' h extra':''}${k.re?' · llegó '+fmtMin(k.re)+' tarde (no se descuenta)':''}</p>
     <div class="gt-tabla"><table><thead><tr><th></th><th>Tipo</th><th class="n">Hora</th><th>Cómo</th><th></th></tr></thead><tbody>
-    ${orig.concat(agr).sort((a,b)=>a.ts-b.ts).map(x=>`<tr${anul.has(x.id)?' style="opacity:.5;text-decoration:line-through"':''}><td>${x.foto?`<img class="gt-mini" src="${x.foto}" alt="">`:''}</td><td>${x.tipo}</td><td class="n">${hhmm(x.ts)}</td><td style="white-space:normal">${esc(x.metodo)}${x.maq?' · '+esc(x.maq):''}${x.corr?' · '+esc(x.corr.motivo)+' ('+esc(nombreUsuario(x.corr.por))+')':''}</td><td>${!x.corr&&!anul.has(x.id)?`<button class="link" data-anular="${x.id}">Anular</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5" class="gt-vacio">Sin checadas</td></tr>'}
+    ${orig.concat(agr).sort((a,b)=>a.ts-b.ts).map(x=>`<tr${anul.has(x.id)?' style="opacity:.5;text-decoration:line-through"':''}><td>${x.foto?`<img class="gt-mini" src="${x.foto}" alt="">`:''}</td><td>${x.tipo}</td><td class="n">${hhmm(x.ts)}</td><td style="white-space:normal">${esc(x.metodo)}${x.maq?' · '+esc(x.maq):''}${x.corr?' · '+esc(x.corr.motivo)+' ('+esc(nombreUsuario(x.corr.por))+')':''}</td><td>${ed&&!x.corr&&!anul.has(x.id)?`<button class="link" data-anular="${x.id}">Anular</button>`:''}</td></tr>`).join('')||'<tr><td colspan="5" class="gt-vacio">Sin checadas</td></tr>'}
     </tbody></table></div>
-    <span class="cap">Agregar checada que faltó</span>
+    ${ed?`<span class="cap">Agregar checada que faltó</span>
     <div class="gt-form"><label>Tipo<select id="gt-ct"><option value="entrada">Entrada</option><option value="salida">Salida</option></select></label><label>Hora<input type="time" id="gt-ch"></label></div>
     <label>Motivo (también para anular)<input id="gt-cm" placeholder="Ej. olvidó checar salida, confirmado en obra"></label>
     <p class="gt-nota">La checada original nunca se borra: queda en el Registro exacto de Jack.</p>
-    <div class="gt-fila"><button data-r="cerrar">Cerrar</button><button class="pri" data-r="agregar" style="flex:1">Agregar corrección</button></div>`);
+    <div class="gt-fila"><button data-r="cerrar">Cerrar</button><button class="pri" data-r="agregar" style="flex:1">Agregar corrección</button></div>`:'<p class="gt-nota">Semana cerrada: solo se puede ver.</p><div class="gt-fila"><button data-r="cerrar">Cerrar</button></div>'}`);
   c.onclick=async ev=>{const an=ev.target.closest('[data-anular]');
     if(an){const mot=$('#gt-cm').value.trim();if(!mot){toast('Escribe el motivo',true);$('#gt-cm').focus();return;}
       D.correcciones.push({id:uid(),tipo:'anular',checadaId:an.dataset.anular,empId,motivo:mot,por:STAFF(),creado:Date.now()});bitacora('Anula checada de '+e.nombre+': '+mot);guardar();await sincronizarDia(empId,d0+12*3600e3);detalleDia(empId,dia,n);return;}
@@ -771,11 +832,17 @@ VS.registro=(m,p)=>{
   $('#gt-rxls').onclick=()=>excel('registro_exacto_semana_'+n,{'Registro exacto':l.map(c=>{const e=emp(c.empId)||{};return{Fecha:iso(c.ts),Hora:hhmmss(c.ts),'No.':e.num,Nombre:e.nombre,Tipo:c.tipo,Obra:c.obra,Residente:nombreUsuario(c.res),Maquina:c.maq||'',Metodo:c.metodo,Anulada:anul.has(c.id)?'sí':''};})});
 };
 
-// ── Autorizaciones (solo Jack) ──
-VS.autoriza=m=>{
-  if(!esJack())return navegar('hoy');
-  const pend=D.solicitudes.filter(s=>s.estado==='pendiente').sort((a,b)=>a.creado-b.creado),hist=D.solicitudes.filter(s=>s.estado!=='pendiente').sort((a,b)=>(b.resolucion?b.resolucion.ts:0)-(a.resolucion?a.resolucion.ts:0));
-  m.innerHTML=cab('Autorizaciones','Solo tú puedes autorizar. Cada decisión queda firmada.')+`<div class="gt-card"><span class="cap">Pendientes (${pend.length})</span>${listaSolicitudes(pend,true)}</div><div class="gt-card"><span class="cap">Resueltas</span>${listaSolicitudes(hist,true)}</div>`;
+// ── Autorizaciones (solo Jack): separadas en Vacaciones y Préstamos ──
+VS.autoriza=(m,p)=>{
+  if(!esJack())return navegar('inicio');
+  const tipo=p==='prestamo'?'prestamo':'vacaciones',de=t=>D.solicitudes.filter(s=>s.tipo===t);
+  const pend=de(tipo).filter(s=>s.estado==='pendiente').sort((a,b)=>a.creado-b.creado),hist=de(tipo).filter(s=>s.estado!=='pendiente').sort((a,b)=>(b.resolucion?b.resolucion.ts:0)-(a.resolucion?a.resolucion.ts:0));
+  const np=t=>de(t).filter(s=>s.estado==='pendiente').length;
+  m.innerHTML=cab('Autorizaciones','Solo tú puedes autorizar. Cada decisión queda firmada.')+`
+  <div class="gt-tabs">${[['vacaciones','Vacaciones','sol'],['prestamo','Préstamos','dinero']].map(([v,t,i])=>`<button class="${tipo===v?'act':''}" data-tab="${v}">${ico(i,18)}${t}${np(v)?`<span class="n">${np(v)}</span>`:''}</button>`).join('')}</div>
+  <div class="gt-card"><span class="cap">${tipo==='vacaciones'?'Vacaciones':'Préstamos'} pendientes (${pend.length})</span>${listaSolicitudes(pend,true)}</div>
+  <div class="gt-card"><span class="cap">Resueltas</span>${listaSolicitudes(hist,true)}</div>`;
+  m.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>navegar('autoriza',b.dataset.tab));
 };
 function verSolicitud(id){
   const s=D.solicitudes.find(x=>x.id===id);if(!s)return;
@@ -837,9 +904,10 @@ VS.trab=(m,p)=>{
     const num=$('#gt-en').value.trim().toLowerCase(),cod=$('#gt-ec').value.trim();
     if(D.empleados.some(x=>x.num===num&&x.id!==ed.id)){toast('Ese número ya lo tiene otra persona',true);return;}
     if(cod&&!/^\d{4,6}$/.test(cod)){toast('El código debe tener de 4 a 6 dígitos',true);return;}
+    if(cod){const h=await hashCodigo(cod);if(D.empleados.some(x=>x.codigo===h&&x.id!==ed.id)){toast('Ese código ya lo tiene otra persona; elige otro',true);return;}}
     if(!emp(ed.id)&&!cod){toast('Ponle un código',true);return;}
     let x=emp(ed.id);if(!x){x={id:ed.id,nombre:ed.nombre,activo:true,descriptores:[],foto:null,rol:'trabajador'};D.empleados.push(x);}
-    x.num=num;x.salarioDiario=+$('#gt-es').value||0;x.ingreso=$('#gt-ei').value;if(cod)x.codigo=await hashCodigo(num,cod);
+    x.num=num;x.salarioDiario=+$('#gt-es').value||0;x.ingreso=$('#gt-ei').value;if(cod)x.codigo=await hashCodigo(cod);
     bitacora('Datos de '+x.nombre);guardar();toast('Guardado');navegar('trab');};}
 };
 function consentimiento(e){
@@ -912,32 +980,35 @@ VS.kiosco=m=>{
   <p class="gt-nota">La pantalla queda solo para checar. Los trabajadores entran con su rostro o su código; la obra y el residente ya van puestos y solo se les pregunta la máquina. Para volver al menú se pide tu código o tu rostro, y tu sesión no se cierra.</p>
   <label>Obra<select id="k-o">${catObras().map(o=>`<option value="${esc(o.code)}">${esc(obraNom(o.code))}</option>`).join('')}</select></label>
   <button class="oro" id="k-go" style="padding:15px">Activar modo checador</button></div>`;
-  $('#k-go').onclick=()=>{DISP.kiosco={obra:$('#k-o').value,res:STAFF(),ts:Date.now()};guardarDisp();bitacora('Activa modo checador en '+obraNom(DISP.kiosco.obra));guardar();VISTA='hoy';_ultimo='';vigilar(true);};
+  $('#k-go').onclick=()=>{DISP.kiosco={obra:$('#k-o').value,res:STAFF(),ts:Date.now()};guardarDisp();bitacora('Activa modo checador en '+obraNom(DISP.kiosco.obra));guardar();VISTA='inicio';cargando(true);_ultimo='';vigilar(true);};
 };
 VS.rostro=m=>{const e=staffEmp();m.innerHTML=cab('Mi rostro','Para entrar y para salir del modo checador sin escribir tu código');if(!e)return;
   m.insertAdjacentHTML('beforeend',`<div class="gt-card" style="max-width:520px"><div class="gt-yo">${avatar(e)}<div><b>${esc(titulo(e.nombre))}</b><small>${e.descriptores&&e.descriptores.length?'Rostro registrado':'Sin rostro registrado'}</small></div></div><button class="pri" id="r-go">${e.descriptores&&e.descriptores.length?'Volver a registrar':'Registrar mi rostro'}</button></div>`);
   $('#r-go').onclick=()=>consentimiento(e);};
 
 /* ═════════ Vigilante: decide qué pantalla se ve ═════════ */
-let _ultimo='';
+let _ultimo='',_listo=false;
 async function vigilar(forzar){
   if(!document.body)return;montar();
-  const n=NOM();if(!n||!n.state)return;
-  const staff=sesionNomina();
-  if(n.state.step==='loading'&&!staff&&!DISP.kiosco)return;
+  const n=NOM();if(!n||!n.state||!F()||!DBF())return;
+  const staff=sesionNomina(),paso=n.state.step;
+  // Mientras Nómina verifica la sesión no se decide nada (la pantalla de carga sigue arriba)
+  if((paso==='loading'||(n.state.uid&&!staff))&&!DISP.kiosco&&!QUIEN)return;
   if(!D.sembrado)await sembrar();
   const estado=DISP.kiosco?'kiosco':QUIEN?'trab':staff?'sistema':'acceso';
-  if(estado===_ultimo&&!forzar)return;
+  if(estado===_ultimo&&!forzar){if(!_listo){_listo=true;cargando(false);}return;}
   _ultimo=estado;
-  if(estado!=='acceso')$('#gt-acceso').hidden=true;
-  if(estado!=='kiosco')$('#gt-kiosco').hidden=true;
-  if(estado!=='trab'&&!(estado==='kiosco'&&QUIEN))$('#gt-trab').hidden=true;
+  if(estado!=='acceso')ocultar('#gt-acceso');
+  if(estado!=='kiosco')ocultar('#gt-kiosco');
+  if(estado!=='trab')ocultar('#gt-trab');
   if(estado!=='sistema')ocultarSistema();
   if(estado==='kiosco'){if(!QUIEN){await cargarUsuarios();pintarKiosco();}}
   else if(estado==='acceso'){detenerAcceso();pintarAcceso();}
-  else if(estado==='sistema'){detenerAcceso();apagarCamara();await cargarUsuarios();llenarFestivos();if(VISTA==='kiosco')VISTA='hoy';if(['nomina','repo'].includes(VISTA))navegar(VISTA);else{pintarSistema();abrirVista();}}
+  else if(estado==='sistema'){detenerAcceso();apagarCamara();await cargarUsuarios();llenarFestivos();if(VISTA==='kiosco')VISTA='inicio';if(['nomina','repo'].includes(VISTA))navegar(VISTA);else{pintarSistema();abrirVista();}}
+  // Se quita la pantalla de carga hasta que la nueva pantalla ya se pintó
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{_listo=true;cargando(false);}));
 }
 cargar();
-setInterval(()=>vigilar(false),600);
+setInterval(()=>vigilar(false),300);
 window.GTAsistencia={abrir:()=>vigilar(true),datos:()=>D};
 })();

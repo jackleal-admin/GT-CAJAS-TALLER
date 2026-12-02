@@ -94,6 +94,17 @@ def main():
             sys.exit('No encontré el inicio de la plantilla')
         plantilla = plantilla.replace(inicio, inicio + '\n<script>\nwindow.__gtSinPin=true;\n' + leer('firebase-simulado.js') + '\n</script>', 1)
 
+    # Pantalla de "Cargando…" desde el primer instante: tapa la app hasta que Asistencia decide qué
+    # pantalla mostrar, para que no se vean saltos entre ventanas
+    cubierta = ('<script>(function(){var st=document.createElement("style");st.textContent="@keyframes gtgira{to{transform:rotate(360deg)}}'
+                '#gt-cargando{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;'
+                'background:radial-gradient(120% 80% at 50% 30%,#2A251C 0%,#0F0D0A 70%);color:#F2EEE4;font:600 16px Inter,system-ui,sans-serif}'
+                '#gt-cargando i{width:44px;height:44px;border-radius:50%;border:4px solid rgba(194,171,116,.25);border-top-color:#C2AB74;animation:gtgira .8s linear infinite}'
+                '#gt-cargando b{background:#C2AB74;color:#111;font-size:11px;letter-spacing:.08em;padding:4px 8px;border-radius:6px}";'
+                'document.documentElement.appendChild(st);var c=document.createElement("div");c.id="gt-cargando";'
+                'c.innerHTML="<b>TREGO</b><i></i><span data-txt>Cargando…</span>";document.documentElement.appendChild(c);})();</script>')
+    plantilla = plantilla.replace(inicio, inicio + '\n' + cubierta, 1)
+
     cierre = '</body></html>'
     if plantilla.count(cierre) != 1:
         sys.exit('No encontré el cierre </body></html> de la plantilla')

@@ -2,20 +2,17 @@
 // La app de Nómina toma sus funciones de Firebase de window.__FB_MOCK__ si existe (así está hecha su
 // copia de pruebas). Aquí se implementan solo las que usan Nómina, Reposiciones y Asistencia, guardando
 // todo en localStorage de este navegador: nada sale a internet ni toca los datos reales.
-// Cuentas de ejemplo: Jack (código 1234) y Residente (código 5678).
+// Los códigos de acceso los valida el módulo de Asistencia; aquí solo se abre la sesión de la app.
 (function(){
 'use strict';
 if(window.__FB_MOCK__)return;
-const LS_DB='gt-proto-db-v1',LS_AUTH='gt-proto-auth-v1';
-// Por usuario (la parte antes de la @ del correo con que la app inicia sesión)
-const CUENTAS={'jack.leal':'1234','residente':'5678'};
+const LS_DB='gt-proto-db-v2',LS_AUTH='gt-proto-auth-v2';
 const usuarioDe=email=>String(email||'').toLowerCase().split('@')[0];
 const TS='__ts';
 
 /* ───── Almacén: { 'ruta/del/doc': datos } ───── */
 let DB={};
 try{DB=JSON.parse(localStorage.getItem(LS_DB))||{};}catch(e){DB={};}
-if(!DB['usuarios/residente'])DB['usuarios/residente']={nombre:'Residente Ejemplo',activo:true};
 function persistir(){try{localStorage.setItem(LS_DB,JSON.stringify(DB));}catch(e){console.error('[simulado] sin espacio',e);}}
 persistir();
 
@@ -116,7 +113,7 @@ function avisarAuth(){authEsc.forEach(cb=>{try{cb(auth.currentUser);}catch(e){co
 function onAuthStateChanged(a,cb){authEsc.add(cb);setTimeout(()=>cb(auth.currentUser),0);return()=>authEsc.delete(cb);}
 function signInWithEmailAndPassword(a,email,pass){
   email=String(email||'').toLowerCase();
-  if(CUENTAS[usuarioDe(email)]!==String(pass)){const e=new Error('Usuario o contraseña incorrectos');e.code='auth/invalid-credential';return Promise.reject(e);}
+  if(String(pass)!=='proto'||!usuarioDe(email)){const e=new Error('Usuario o contraseña incorrectos');e.code='auth/invalid-credential';return Promise.reject(e);}
   auth.currentUser={uid:'proto-'+usuarioDe(email),email};
   try{localStorage.setItem(LS_AUTH,JSON.stringify(auth.currentUser));}catch(e){}
   setTimeout(avisarAuth,0);return Promise.resolve({user:auth.currentUser});
@@ -132,5 +129,5 @@ window.__FB_MOCK__={
   onAuthStateChanged,signInWithEmailAndPassword,signOut,
 };
 // Para el módulo de Asistencia y para borrar los datos de prueba
-window.__GT_PROTO={codigo:email=>CUENTAS[usuarioDe(email)]||'',borrarTodo(){DB={};persistir();signOut();try{localStorage.removeItem('gt-asistencia-nomina-v1');localStorage.removeItem('gt-asistencia-nomina-disp');}catch(e){}location.reload();}};
+window.__GT_PROTO={borrarTodo(){DB={};persistir();signOut();try{localStorage.removeItem('gt-asistencia-nomina-v3');localStorage.removeItem('gt-asistencia-nomina-disp');}catch(e){}location.reload();}};
 })();
